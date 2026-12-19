@@ -1,0 +1,3 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Inherit the HTTPS policy from the main manifest. -->
+</manifest>

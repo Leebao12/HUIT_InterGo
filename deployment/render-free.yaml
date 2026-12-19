@@ -1,0 +1,117 @@
+# LEGACY / ROLLBACK ONLY. Northflank is the migration target; do not use this file
+# as the active deployment configuration after the Northflank cutover is verified.
+# Keep the existing Render service until the replacement endpoint and mobile release pass verification.
+# Historical Render setup: main source, one free instance, no startup seed/migration.
+services:
+  - type: web
+    name: interngo-development
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    autoDeployTrigger: 'off'
+    healthCheckPath: /api/v1/health/ready
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_STAGE
+        value: development
+      - key: PORT
+        value: 10000
+      - key: CORS_ORIGINS
+        value: https://interngo-development.onrender.com
+      - key: OTP_BASE_URL
+        value: https://interngo-development.onrender.com
+      - key: TRUST_PROXY_HOPS
+        value: '1'
+      - key: RUN_SCHEDULER
+        value: 'true'
+      - key: DB_POOL_MAX
+        value: '3'
+      - key: STORAGE_PROVIDER
+        value: supabase
+      - key: SUPABASE_URL
+        value: https://bavtyoajkzhqwcnthdcq.supabase.co
+      - key: SUPABASE_STORAGE_BUCKET
+        value: interngo-private
+      - key: SUPABASE_STORAGE_KEY
+        sync: false
+      # Use this project's shared Session Pooler endpoint (IPv4, port 5432) on Render Free.
+      - key: DATABASE_URL
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        value: interngo-c0ff3
+      - key: FIREBASE_CREDENTIAL_MODE
+        value: adc
+      # Add firebase-admin.json using Render Secret Files, not env plaintext.
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        value: /etc/secrets/firebase-admin.json
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: OTP_HMAC_SECRET
+        sync: false
+      - key: CATALOGS_JSON
+        value: >-
+          {
+            "jobTypes": [
+              {"key":"INTERNSHIP","label":"Thực tập"},
+              {"key":"PART_TIME","label":"Bán thời gian"},
+              {"key":"FULL_TIME","label":"Toàn thời gian"},
+              {"key":"CONTRACT","label":"Theo hợp đồng"},
+              {"key":"FREELANCE","label":"Tự do"}
+            ],
+            "workModes": [
+              {"key":"ONSITE","label":"Tại văn phòng"},
+              {"key":"HYBRID","label":"Kết hợp tại văn phòng và từ xa"},
+              {"key":"REMOTE","label":"Từ xa"}
+            ],
+            "industries": [
+              {"key":"TECH","label":"Công nghệ thông tin"},
+              {"key":"FINANCE","label":"Tài chính - ngân hàng"},
+              {"key":"MARKETING","label":"Marketing - truyền thông"},
+              {"key":"EDUCATION","label":"Giáo dục - đào tạo"},
+              {"key":"ENGINEERING","label":"Kỹ thuật - sản xuất"},
+              {"key":"BUSINESS","label":"Kinh doanh - bán hàng"},
+              {"key":"LOGISTICS","label":"Logistics - chuỗi cung ứng"},
+              {"key":"DESIGN","label":"Thiết kế - sáng tạo"},
+              {"key":"HEALTHCARE","label":"Y tế - dược phẩm"},
+              {"key":"HOSPITALITY","label":"Du lịch - nhà hàng - khách sạn"},
+              {"key":"OTHER","label":"Lĩnh vực khác"}
+            ],
+            "educationLevels": [
+              {"key":"HIGH_SCHOOL","label":"Trung học phổ thông"},
+              {"key":"VOCATIONAL","label":"Trung cấp nghề"},
+              {"key":"COLLEGE","label":"Cao đẳng"},
+              {"key":"BACHELOR","label":"Đại học"},
+              {"key":"MASTER","label":"Thạc sĩ"},
+              {"key":"DOCTORATE","label":"Tiến sĩ"}
+            ],
+            "salaryPeriods": [
+              {"key":"HOURLY","label":"Theo giờ"},
+              {"key":"DAILY","label":"Theo ngày"},
+              {"key":"MONTHLY","label":"Theo tháng"},
+              {"key":"YEARLY","label":"Theo năm"}
+            ],
+            "interviewModes": [
+              {"key":"ONLINE","label":"Trực tuyến"},
+              {"key":"IN_PERSON","label":"Trực tiếp"}
+            ]
+          }
+      - key: EVIDENCE_MAX_FILES
+        value: '3'
+      - key: EVIDENCE_MAX_BYTES
+        value: '5242880'
+      - key: COMPANY_IMAGE_MAX_BYTES
+        value: '5242880'
+      - key: APPLICATION_CONSENT_MODE
+        value: REQUIRED
+      - key: APPLICATION_CONSENT_TEXT_VERSION
+        value: DEVELOPMENT_UNAPPROVED
+      - key: JOB_EDITABLE_STATUSES
+        sync: false
+      - key: RECOMMENDATION_LOCATION_MATCH_MODE
+        sync: false

@@ -1,0 +1,2236 @@
+openapi: 3.1.0
+info:
+  title: InternGo API
+  version: 1.0.0
+  description: |
+    Version 1 contract. The PostgreSQL authorization and transition rules in
+    docs/business/ are authoritative. IDs are UUIDs. All times are ISO 8601 UTC.
+    Pagination defaults to 20, maximum 100. Private files are streamed through
+    this API after request-time authorization.
+servers:
+  - url: /api
+    description: API origin-relative base
+tags:
+  - name: System
+  - name: Authentication
+  - name: Candidate Profile
+  - name: Companies
+  - name: Jobs
+  - name: Applications
+  - name: Interviews
+  - name: Chat
+  - name: Notifications
+  - name: Reports and Admin
+  - name: Files
+security:
+  - FirebaseBearer: []
+paths:
+  /health:
+    get:
+      tags: [System]
+      operationId: health
+      security: []
+      summary: Process liveness
+      responses:
+        '200':
+          description: Service process is responding.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HealthResponse'}
+  /v1/health/ready:
+    get:
+      tags: [System]
+      operationId: readiness
+      security: []
+      summary: Dependency readiness
+      responses:
+        '200': {description: Required dependencies are ready.}
+        '503': {$ref: '#/components/responses/Unavailable'}
+
+  /v1/auth/password-reset/request:
+    post:
+      tags: [Authentication]
+      operationId: requestPasswordReset
+      security: []
+      summary: Request a backend-managed email OTP
+      description: Always returns a generic acknowledgement to avoid account enumeration. Fixed policy is 3 requests/hour/email, 60 seconds between resends, and configurable IP throttle.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PasswordResetRequest'}
+      responses:
+        '202': {description: Generic acknowledgement.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /v1/auth/register:
+    post:
+      tags: [Authentication]
+      operationId: registerAccount
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      summary: Create the PostgreSQL account after Firebase sign-up
+      description: Firebase account is created by the client first. The verified token email/UID are authoritative; role can be CANDIDATE or RECRUITER and becomes immutable after registration. ADMIN cannot self-register.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, fullName]
+              properties:
+                role: {type: string, enum: [CANDIDATE, RECRUITER]}
+                fullName: {type: string, minLength: 1}
+                phone: {type: string}
+      responses:
+        '201': {description: User and role-specific initial record created.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/auth/password-reset/complete:
+    post:
+      tags: [Authentication]
+      operationId: completePasswordReset
+      security: []
+      summary: Verify OTP and reset Firebase password
+      description: OTP is six digits, valid five minutes, at most five wrong attempts. Success revokes existing refresh sessions and requires login again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PasswordResetComplete'}
+      responses:
+        '200': {description: Password changed and sessions revoked.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/me:
+    get:
+      tags: [Authentication]
+      operationId: getMe
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      summary: Resolve authenticated account and role
+      responses:
+        '200':
+          description: Current account.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/SuccessEnvelope'}
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/Me'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /v1/catalogs:
+    get:
+      tags: [System]
+      operationId: getConfiguredCatalogs
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      summary: Read environment-configured option catalogs
+      description: Values are runtime configuration, not frozen enums. Production catalogs require explicit configuration; development examples are not approved policy. Salary range filtering is excluded while BIZ-07 remains open.
+      responses:
+        '200':
+          description: Configured JobType, WorkMode, industry, education, salary-period, and Interview-mode options.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CatalogsEnvelope'}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /v1/public/catalogs:
+    get:
+      tags: [System]
+      operationId: getPublicJobBrowseCatalogs
+      security: []
+      summary: Read the public Job browse filters
+      responses:
+        '200':
+          description: Public industry, JobType, and WorkMode options used by the Job browser.
+          content: {application/json: {schema: {$ref: '#/components/schemas/PublicBrowseCatalogsEnvelope'}}}
+
+  /v1/candidate/profile:
+    get:
+      tags: [Candidate Profile]
+      operationId: getCandidateProfile
+      x-allowed-roles: [CANDIDATE]
+      responses:
+        '200':
+          description: Own Candidate profile.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CandidateProfileEnvelope'}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [Candidate Profile]
+      operationId: updateCandidateProfile
+      x-allowed-roles: [CANDIDATE]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CandidateProfilePatch'}
+      responses:
+        '200':
+          description: Updated profile.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CandidateProfileEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/candidate/profile/educations:
+    put:
+      tags: [Candidate Profile]
+      operationId: replaceEducations
+      x-allowed-roles: [CANDIDATE]
+      summary: Replace the caller's education list
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: {type: array, items: {$ref: '#/components/schemas/EducationInput'}}
+      responses:
+        '200': {description: Education list saved.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/candidate/profile/experiences:
+    put:
+      tags: [Candidate Profile]
+      operationId: replaceExperiences
+      x-allowed-roles: [CANDIDATE]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items: {type: array, items: {$ref: '#/components/schemas/ExperienceInput'}}
+      responses:
+        '200': {description: Experience list saved.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/candidate/profile/skills:
+    put:
+      tags: [Candidate Profile]
+      operationId: replaceCandidateSkills
+      x-allowed-roles: [CANDIDATE]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [skillIds]
+              properties:
+                skillIds: {type: array, uniqueItems: true, items: {type: string, format: uuid}}
+      responses:
+        '200': {description: Skill list saved.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/skills:
+    get:
+      tags: [Candidate Profile, Jobs]
+      operationId: listSkills
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200': {description: Supported skill catalog.}
+  /v1/candidate/profile/links:
+    put:
+      tags: [Candidate Profile]
+      operationId: replacePersonalLinks
+      x-allowed-roles: [CANDIDATE]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [label, url]
+                    properties:
+                      label: {type: string}
+                      url: {type: string, format: uri}
+      responses:
+        '200': {description: Personal links saved.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/candidate/cv:
+    put:
+      tags: [Candidate Profile, Files]
+      operationId: uploadPrimaryCv
+      x-allowed-roles: [CANDIDATE]
+      summary: Replace the private primary CV PDF
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary, description: PDF, maximum 5 MB}
+      responses:
+        '200': {description: CV metadata saved.}
+        '413': {$ref: '#/components/responses/FileTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    delete:
+      tags: [Candidate Profile, Files]
+      operationId: deletePrimaryCv
+      x-allowed-roles: [CANDIDATE]
+      responses:
+        '204': {description: Primary CV removed.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/files:
+    post:
+      tags: [Files]
+      operationId: uploadProfileOrCompanyImage
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      summary: Upload an optional avatar or Company image
+      description: The server validates purpose, MIME/content and ownership. AVATAR accepts JPEG/PNG up to 5 MiB per the UI handoff; Company image size limits are deployment configuration. No public URL is returned.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [purpose, file]
+              properties:
+                purpose: {type: string, enum: [AVATAR, COMPANY_LOGO, COMPANY_COVER]}
+                companyId: {type: string, format: uuid, description: Required for Company image purposes and must be currently managed by caller.}
+                file: {type: string, format: binary}
+      responses:
+        '201': {description: Private stored-file metadata returned.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/FileTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+
+  /v1/companies:
+    get:
+      tags: [Companies]
+      operationId: listMyCompanies
+      x-allowed-roles: [RECRUITER]
+      responses:
+        '200': {description: Companies currently managed by caller.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [Companies]
+      operationId: createCompany
+      x-allowed-roles: [RECRUITER]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CompanyCreateInput'}
+      responses:
+        '201': {description: Company created.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/companies/{companyId}:
+    parameters:
+      - {$ref: '#/components/parameters/CompanyId'}
+    get:
+      tags: [Companies]
+      operationId: getCompany
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      responses:
+        '200':
+          description: Candidate receives public fields only and only when the Company has an eligible public Job; current Recruiter owner receives full Company detail.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CompanyEnvelope'}}}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [Companies]
+      operationId: updateCompany
+      x-allowed-roles: [RECRUITER]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CompanyPatchInput'}
+      responses:
+        '200':
+          description: Company updated.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CompanyEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/companies/{companyId}/moderation-notices:
+    get:
+      tags: [Companies, Reports and Admin]
+      operationId: listCompanyModerationNotices
+      x-allowed-roles: [RECRUITER]
+      parameters:
+        - {$ref: '#/components/parameters/CompanyId'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      description: Published decisions/reasons only; never exposes raw reports, reporter identity or evidence.
+      responses:
+        '200':
+          description: Published moderation decisions for the currently managed Company.
+          content: {application/json: {schema: {$ref: '#/components/schemas/CompanyModerationNoticeListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/companies/{companyId}/jobs:
+    get:
+      tags: [Companies, Jobs]
+      operationId: listCompanyJobs
+      x-allowed-roles: [RECRUITER]
+      parameters:
+        - {$ref: '#/components/parameters/CompanyId'}
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/JobStatus'}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Jobs for the Company currently managed by the caller.
+          content: {application/json: {schema: {$ref: '#/components/schemas/JobListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+
+  /v1/jobs:
+    get:
+      tags: [Jobs]
+      operationId: listJobs
+      security: []
+      summary: List eligible public Jobs
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+        - {name: skillIds, in: query, schema: {type: array, items: {type: string, format: uuid}}, style: form, explode: true}
+        - {name: location, in: query, schema: {type: string}}
+        - {name: industry, in: query, schema: {type: string, description: Configured Company industry identifier; values not frozen}}
+        - {name: jobType, in: query, schema: {type: string, description: Configurable identifier; values not frozen}}
+        - {name: workMode, in: query, schema: {type: string, description: Configurable identifier; values not frozen}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Eligible Jobs, newest first by default.
+          content: {application/json: {schema: {$ref: '#/components/schemas/JobListEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+    post:
+      tags: [Jobs]
+      operationId: createJob
+      x-allowed-roles: [RECRUITER]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/JobCreateInput'}
+      responses:
+        '201':
+          description: Draft Job created.
+          content: {application/json: {schema: {$ref: '#/components/schemas/JobEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/jobs/recommendations:
+    get:
+      tags: [Jobs]
+      operationId: recommendJobs
+      x-allowed-roles: [CANDIDATE]
+      description: Rule-based AND matching over supplied supported preferences; at least one Skill match, exclude applied Jobs, newest first, no score or percentage.
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Eligible Jobs and readable match reasons.
+          content: {application/json: {schema: {$ref: '#/components/schemas/RecommendationListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/jobs/{jobId}:
+    parameters:
+      - {$ref: '#/components/parameters/JobId'}
+    get:
+      tags: [Jobs]
+      operationId: getJob
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      responses:
+        '200':
+          description: Public eligible detail, or authorized Recruiter detail.
+          content: {application/json: {schema: {$ref: '#/components/schemas/JobEnvelope'}}}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [Jobs]
+      operationId: updateJob
+      x-allowed-roles: [RECRUITER]
+      description: Editable lifecycle states are deployment-configured under BIZ-16; development permits DRAFT, and production denies edits until explicitly configured.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/JobPatchInput'}
+      responses:
+        '200':
+          description: Job updated.
+          content: {application/json: {schema: {$ref: '#/components/schemas/JobEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/public/jobs/{jobId}:
+    parameters:
+      - {$ref: '#/components/parameters/JobId'}
+    get:
+      tags: [Jobs]
+      operationId: getPublicJob
+      security: []
+      summary: Read an eligible public Job
+      responses:
+        '200':
+          description: Eligible public Job detail without private company contact fields.
+          content: {application/json: {schema: {$ref: '#/components/schemas/JobEnvelope'}}}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/jobs/{jobId}/publish:
+    post:
+      tags: [Jobs]
+      operationId: publishJob
+      x-allowed-roles: [RECRUITER]
+      parameters: [{$ref: '#/components/parameters/JobId'}]
+      responses:
+        '200': {description: Job is ACTIVE.}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/jobs/{jobId}/lifecycle:
+    patch:
+      tags: [Jobs]
+      operationId: transitionJobLifecycle
+      x-allowed-roles: [RECRUITER]
+      parameters: [{$ref: '#/components/parameters/JobId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string, enum: [PAUSE, RESUME, CLOSE]}
+      responses:
+        '200': {description: Lifecycle transition completed.}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/jobs/{jobId}/save:
+    put:
+      tags: [Jobs]
+      operationId: saveJob
+      x-allowed-roles: [CANDIDATE]
+      description: Cannot save a Job while HIDDEN or otherwise ineligible for new Job actions.
+      parameters: [{$ref: '#/components/parameters/JobId'}]
+      responses:
+        '204': {description: Job saved; operation is idempotent.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    delete:
+      tags: [Jobs]
+      operationId: unsaveJob
+      x-allowed-roles: [CANDIDATE]
+      parameters: [{$ref: '#/components/parameters/JobId'}]
+      responses:
+        '204': {description: Saved Job removed.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/saved-jobs:
+    get:
+      tags: [Jobs]
+      operationId: listSavedJobs
+      x-allowed-roles: [CANDIDATE]
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Candidate's saved Jobs.
+          content: {application/json: {schema: {$ref: '#/components/schemas/JobListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+
+  /v1/applications:
+    get:
+      tags: [Applications]
+      operationId: listApplications
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      parameters:
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/ApplicationStatus'}}
+        - {name: jobId, in: query, schema: {type: string, format: uuid}, description: Recruiter filter; ownership is still checked.}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Own Candidate Applications or current-Company Applications.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/jobs/{jobId}/applications:
+    post:
+      tags: [Applications]
+      operationId: applyToJob
+      x-allowed-roles: [CANDIDATE]
+      description: Apply reuses the public Job eligibility policy and is denied for HIDDEN, expired, paused, closed, or otherwise ineligible Jobs. The server copies the selected primary CV or generates a PDF from the captured profile. The BIZ-12 checkbox is enforced only by configured consent mode. A matching unexpired Idempotency-Key replays the original response.
+      summary: Submit Application with immutable profile and PDF snapshot
+      parameters:
+        - {$ref: '#/components/parameters/JobId'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [documentSource]
+              properties:
+                documentSource: {$ref: '#/components/schemas/ApplicationDocumentSource'}
+                shareConsentAccepted: {type: boolean, description: Required true only when BIZ-12 consent mode is configured as REQUIRED. The development checkbox/version is explicitly unapproved and does not imply legal approval.}
+      responses:
+        '201':
+          description: Application and immutable snapshot created.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/applications/{applicationId}:
+    parameters:
+      - {$ref: '#/components/parameters/ApplicationId'}
+    get:
+      tags: [Applications]
+      operationId: getApplication
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      x-admin-required-reason: true
+      description: Admin access is read-only for a supplied support purpose, requires the `reason` query parameter and is audited; role alone does not grant access.
+      parameters: [{name: reason, in: query, required: false, schema: {type: string, minLength: 1}}]
+      responses:
+        '200':
+          description: Authorized Application detail.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [Applications]
+      operationId: processApplication
+      x-allowed-roles: [RECRUITER]
+      description: Recruiter may move REVIEWING to HIRED or REJECTED. First intentional detail open is recorded by POST /open; GET, listing and background fetches never trigger REVIEWING. INTERVIEW is entered atomically when an Interview is first scheduled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [HIRED, REJECTED]}
+                reasonCode: {$ref: '#/components/schemas/RejectReason'}
+                reasonDetail: {type: string}
+      responses:
+        '200':
+          description: Application status changed.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/applications/{applicationId}/open:
+    post:
+      tags: [Applications]
+      operationId: markApplicationDetailOpened
+      x-allowed-roles: [RECRUITER]
+      description: Call only as the Recruiter intentionally opens the detail screen. First call changes SUBMITTED to REVIEWING; retries/duplicate opens are idempotent. List, notification and prefetch code must not call this operation.
+      parameters: [{$ref: '#/components/parameters/ApplicationId'}]
+      responses:
+        '200':
+          description: Current Application after the explicit-open rule.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/applications/{applicationId}/withdraw:
+    post:
+      tags: [Applications]
+      operationId: withdrawApplication
+      x-allowed-roles: [CANDIDATE]
+      parameters: [{$ref: '#/components/parameters/ApplicationId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reasonCode]
+              properties:
+                reasonCode: {$ref: '#/components/schemas/WithdrawReason'}
+                reasonDetail: {type: string}
+      responses:
+        '200': {description: Application withdrawn.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/applications/{applicationId}/snapshot:
+    get:
+      tags: [Applications]
+      operationId: getApplicationSnapshot
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      description: Admin read is support-purpose authorized, requires a reason and is audited; role alone does not grant access.
+      x-admin-required-reason: true
+      parameters:
+        - {$ref: '#/components/parameters/ApplicationId'}
+        - {name: reason, in: query, required: false, schema: {type: string, minLength: 1}}
+      responses:
+        '200':
+          description: Immutable snapshot metadata; private document fetched via file endpoint.
+          content: {application/json: {schema: {$ref: '#/components/schemas/SnapshotEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /v1/applications/{applicationId}/interviews:
+    post:
+      tags: [Interviews]
+      operationId: scheduleInterview
+      x-allowed-roles: [RECRUITER]
+      description: Creates a PENDING_CONFIRMATION Interview and atomically moves REVIEWING to INTERVIEW. The scheduled start must be in the future. A same-round replacement after NOT_HELD keeps the Application in INTERVIEW. Recruiter actions are denied while the Job is HIDDEN.
+      parameters: [{$ref: '#/components/parameters/ApplicationId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InterviewSchedule'}
+      responses:
+        '201':
+          description: Interview awaits Candidate confirmation.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/interviews:
+    get:
+      tags: [Interviews]
+      operationId: listInterviews
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      parameters:
+        - {name: applicationId, in: query, schema: {type: string, format: uuid}}
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/InterviewStatus'}}
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Interviews visible to the caller, ordered by scheduled start and ID; date bounds apply to scheduledStart.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewListEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/interviews/{interviewId}:
+    parameters: [{$ref: '#/components/parameters/InterviewId'}]
+    get:
+      tags: [Interviews]
+      operationId: getInterview
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      description: Admin access is authorized, read-only history access only, and audited; role alone does not grant access.
+      x-admin-required-reason: true
+      parameters: [{name: reason, in: query, required: false, schema: {type: string, minLength: 1}}]
+      responses:
+        '200':
+          description: Authorized Interview and history.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/interviews/{interviewId}/confirm:
+    post:
+      tags: [Interviews]
+      operationId: confirmInterview
+      x-allowed-roles: [CANDIDATE]
+      description: Denied while the related Job is HIDDEN; scheduled system expiry continues.
+      parameters: [{$ref: '#/components/parameters/InterviewId'}]
+      responses:
+        '200':
+          description: Interview confirmed.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/interviews/{interviewId}/reschedule-requests:
+    post:
+      tags: [Interviews]
+      operationId: requestInterviewReschedule
+      x-allowed-roles: [CANDIDATE]
+      description: The proposed start must be in the future. Denied while the related Job is HIDDEN; the original slot remains reserved while an unresolved request is allowed.
+      parameters: [{$ref: '#/components/parameters/InterviewId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [proposedStart, proposedEnd, reasonCode]
+              properties:
+                proposedStart: {type: string, format: date-time}
+                proposedEnd: {type: string, format: date-time}
+                reasonCode: {$ref: '#/components/schemas/InterviewCancelRescheduleReason'}
+                reasonDetail: {type: string}
+      responses:
+        '201':
+          description: Request saved; original slot remains reserved.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/interviews/{interviewId}/reschedule-requests/accept:
+    post:
+      tags: [Interviews]
+      operationId: acceptInterviewReschedule
+      x-allowed-roles: [RECRUITER]
+      description: Accepts only while the proposed slot is still in the future. Denied while the related Job is HIDDEN.
+      parameters: [{$ref: '#/components/parameters/InterviewId'}]
+      responses:
+        '200':
+          description: Proposed slot replaces old slot and awaits Candidate confirmation.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/interviews/{interviewId}/cancel:
+    post:
+      tags: [Interviews]
+      operationId: cancelInterview
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      description: User-initiated cancellation is denied while the related Job is HIDDEN; system expiry/cancellation remains active.
+      parameters: [{$ref: '#/components/parameters/InterviewId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reasonCode]
+              properties:
+                reasonCode: {$ref: '#/components/schemas/InterviewCancelRescheduleReason'}
+                reasonDetail: {type: string}
+      responses:
+        '200':
+          description: Interview cancelled and history recorded.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/interviews/{interviewId}/change-schedule:
+    post:
+      tags: [Interviews]
+      operationId: changeInterviewSchedule
+      x-allowed-roles: [RECRUITER]
+      description: Proactive Recruiter change before the current start, to a future slot. Candidate must confirm the new time. Reason identifier/details remain optional and configurable while business taxonomy is open. Denied while the related Job is HIDDEN.
+      parameters: [{$ref: '#/components/parameters/InterviewId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InterviewScheduleChange'}
+      responses:
+        '200':
+          description: New slot awaits Candidate confirmation.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/interviews/{interviewId}/attendance:
+    post:
+      tags: [Interviews]
+      operationId: recordInterviewAttendance
+      x-allowed-roles: [RECRUITER]
+      description: Denied while the related Job is HIDDEN.
+      parameters: [{$ref: '#/components/parameters/InterviewId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome]
+              properties:
+                outcome: {type: string, enum: [COMPLETED, NOT_HELD]}
+                reasonCode: {$ref: '#/components/schemas/InterviewNotHeldReason'}
+                reasonDetail: {type: string}
+              allOf:
+                - oneOf:
+                    - type: object
+                      properties: {outcome: {const: COMPLETED}}
+                      not: {anyOf: [{required: [reasonCode]}, {required: [reasonDetail]}]}
+                    - type: object
+                      required: [reasonCode]
+                      properties: {outcome: {const: NOT_HELD}}
+      responses:
+        '200':
+          description: Attendance recorded. COMPLETED moves Application back to REVIEWING; NOT_HELD leaves it INTERVIEW.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/interviews/{interviewId}/evaluation:
+    get:
+      tags: [Interviews]
+      operationId: getInterviewEvaluation
+      x-allowed-roles: [RECRUITER, ADMIN]
+      parameters:
+        - {$ref: '#/components/parameters/InterviewId'}
+        - {name: reason, in: query, required: false, schema: {type: string, minLength: 1}}
+      description: Admin may read only with a valid support purpose; Admin cannot modify. Candidate is denied.
+      x-admin-required-reason: true
+      responses:
+        '200':
+          description: Authorized evaluation. Candidate access is denied. Admin requires valid authorization.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvaluationEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    put:
+      tags: [Interviews]
+      operationId: submitInterviewEvaluation
+      x-allowed-roles: [RECRUITER]
+      parameters: [{$ref: '#/components/parameters/InterviewId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EvaluationInput'}
+      responses:
+        '201':
+          description: Immutable Evaluation submitted.
+          content: {application/json: {schema: {$ref: '#/components/schemas/EvaluationEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/interviews/{interviewId}/internal-notes:
+    get:
+      tags: [Interviews]
+      operationId: listInterviewInternalNotes
+      x-allowed-roles: [RECRUITER]
+      parameters: [{$ref: '#/components/parameters/InterviewId'}]
+      description: Current Company owner only. Candidates and generic Admin access are denied; transfer gives current ownership access to the business history.
+      responses:
+        '200':
+          description: Latest versions of private Recruiter notes.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewNoteListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [Interviews]
+      operationId: createInterviewInternalNote
+      x-allowed-roles: [RECRUITER]
+      parameters: [{$ref: '#/components/parameters/InterviewId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties: {text: {type: string, minLength: 1}}
+      responses:
+        '201':
+          description: Private note version 1 created and audited.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewNoteEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/interviews/{interviewId}/internal-notes/{noteId}:
+    put:
+      tags: [Interviews]
+      operationId: updateInterviewInternalNote
+      x-allowed-roles: [RECRUITER]
+      parameters:
+        - {$ref: '#/components/parameters/InterviewId'}
+        - {name: noteId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion, text]
+              properties:
+                expectedVersion: {type: integer, minimum: 1}
+                text: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: New append-only version created and audited.
+          content: {application/json: {schema: {$ref: '#/components/schemas/InterviewNoteEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
+  /v1/conversations:
+    get:
+      tags: [Chat]
+      operationId: listConversations
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Conversations visible to caller.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ConversationListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/conversations/{conversationId}:
+    get:
+      tags: [Chat]
+      operationId: getConversation
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      parameters: [{$ref: '#/components/parameters/ConversationId'}]
+      responses:
+        '200':
+          description: Conversation metadata for the Candidate or current Company owner.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ConversationEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/jobs/{jobId}/conversation:
+    get:
+      tags: [Chat]
+      operationId: getExistingConversation
+      x-allowed-roles: [CANDIDATE]
+      description: Returns an existing Conversation only. Opening a thread does not persist an empty Conversation; one is created atomically with its first message.
+      parameters: [{$ref: '#/components/parameters/JobId'}]
+      responses:
+        '200':
+          description: Existing Conversation.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ConversationEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/jobs/{jobId}/messages:
+    post:
+      tags: [Chat]
+      operationId: startConversationWithMessage
+      x-allowed-roles: [CANDIDATE]
+      description: Creates the Candidate+Job Conversation and first message atomically. An existing Conversation is reused. The API links it to an Application if one exists or is later created.
+      parameters:
+        - {$ref: '#/components/parameters/JobId'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties: {text: {type: string, minLength: 1, maxLength: 4000}}
+      responses:
+        '201':
+          description: First message committed with Conversation and outbox event.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChatMessageEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/conversations/{conversationId}/messages:
+    get:
+      tags: [Chat]
+      operationId: listMessages
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      parameters:
+        - {$ref: '#/components/parameters/ConversationId'}
+        - {name: cursor, in: query, schema: {type: string}, description: Opaque stable cursor.}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Cursor-paginated history.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChatMessageListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [Chat]
+      operationId: sendMessage
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      parameters:
+        - {$ref: '#/components/parameters/ConversationId'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: {type: string, minLength: 1, maxLength: 4000}
+      responses:
+        '201':
+          description: Message committed and queued for realtime delivery.
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChatMessageEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/conversations/{conversationId}/read:
+    post:
+      tags: [Chat]
+      operationId: markConversationRead
+      x-allowed-roles: [CANDIDATE, RECRUITER]
+      parameters: [{$ref: '#/components/parameters/ConversationId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lastReadMessageId]
+              properties: {lastReadMessageId: {type: string, format: uuid}}
+      responses:
+        '204': {description: Read marker updated.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /v1/notifications:
+    get:
+      tags: [Notifications]
+      operationId: listNotifications
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      parameters:
+        - {name: unreadOnly, in: query, schema: {type: boolean, default: false}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Caller-owned notifications.
+          content: {application/json: {schema: {$ref: '#/components/schemas/NotificationListEnvelope'}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/notifications/{notificationId}/read:
+    post:
+      tags: [Notifications]
+      operationId: markNotificationRead
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      parameters: [{$ref: '#/components/parameters/NotificationId'}]
+      responses:
+        '204': {description: Notification marked read.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/notification-preferences:
+    get:
+      tags: [Notifications]
+      operationId: getNotificationPreferences
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      responses:
+        '200':
+          description: Caller-owned category push preferences; unspecified categories default to enabled.
+          content: {application/json: {schema: {$ref: '#/components/schemas/NotificationPreferencesEnvelope'}}}
+    put:
+      tags: [Notifications]
+      operationId: updateNotificationPreferences
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preferences]
+              properties:
+                preferences: {type: array, items: {$ref: '#/components/schemas/NotificationPreference'}}
+      responses:
+        '200':
+          description: Preferences saved. In-App events are not disabled by push preference.
+          content: {application/json: {schema: {$ref: '#/components/schemas/NotificationPreferencesEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/device-tokens:
+    put:
+      tags: [Notifications]
+      operationId: registerDeviceToken
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DeviceTokenInput'}
+      responses:
+        '204': {description: Device token registered or refreshed.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    delete:
+      tags: [Notifications]
+      operationId: revokeDeviceToken
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DeviceTokenInput'}
+      responses:
+        '204': {description: Current user's device token revoked.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+
+  /v1/reports:
+    post:
+      tags: [Reports and Admin]
+      operationId: submitJobReport
+      x-allowed-roles: [CANDIDATE]
+      description: New reports for HIDDEN Jobs are denied; submitting a report never hides a Job.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {$ref: '#/components/schemas/ReportInput'}
+      responses:
+        '201':
+          description: Report submitted; submission alone does not hide Job.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MyReportEnvelope'}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/reports/mine:
+    get:
+      tags: [Reports and Admin]
+      operationId: listMyReports
+      x-allowed-roles: [CANDIDATE]
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Caller-owned report status and published result only.
+          content: {application/json: {schema: {$ref: '#/components/schemas/MyReportListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/admin/reports:
+    get:
+      tags: [Reports and Admin]
+      operationId: listReportsForAdmin
+      x-allowed-roles: [ADMIN]
+      parameters:
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/ReportStatus'}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Authorized moderation queue.
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminReportListEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/admin/reports/{reportId}:
+    get:
+      tags: [Reports and Admin]
+      operationId: getReportForAdmin
+      x-allowed-roles: [ADMIN]
+      parameters: [{$ref: '#/components/parameters/ReportId'}]
+      responses:
+        '200':
+          description: Report and evidence metadata for authorized review.
+          content: {application/json: {schema: {$ref: '#/components/schemas/AdminReportEnvelope'}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /v1/admin/reports/{reportId}/review:
+    post:
+      tags: [Reports and Admin]
+      operationId: beginReportReview
+      x-allowed-roles: [ADMIN]
+      parameters: [{$ref: '#/components/parameters/ReportId'}]
+      responses:
+        '200': {description: Report moved to REVIEWING.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/admin/reports/{reportId}/resolve:
+    post:
+      tags: [Reports and Admin]
+      operationId: resolveReport
+      x-allowed-roles: [ADMIN]
+      parameters: [{$ref: '#/components/parameters/ReportId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResolveReportInput'}
+      responses:
+        '200': {description: Resolved with one or more actions in same transaction.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/admin/reports/{reportId}/dismiss:
+    post:
+      tags: [Reports and Admin]
+      operationId: dismissReport
+      x-allowed-roles: [ADMIN]
+      parameters: [{$ref: '#/components/parameters/ReportId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: {reason: {type: string, minLength: 1}}
+      responses:
+        '200': {description: Report dismissed.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/admin/companies/{companyId}/transfer:
+    post:
+      tags: [Reports and Admin]
+      operationId: transferCompany
+      x-allowed-roles: [ADMIN]
+      parameters: [{$ref: '#/components/parameters/CompanyId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newRecruiterUserId, reason]
+              properties:
+                newRecruiterUserId: {type: string, format: uuid}
+                reason: {type: string, minLength: 1}
+      responses:
+        '200': {description: Ownership and linked access transferred atomically and audited.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/admin/companies:
+    get:
+      tags: [Reports and Admin]
+      operationId: searchAdminCompanies
+      x-allowed-roles: [ADMIN]
+      description: Lists Companies for an Admin to select for ownership transfer. Each result shows its sole current Recruiter owner when exactly one exists, the owner account status, Company address/industry, and Job count.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Case-insensitive Company name search.}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Company directory page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, meta, requestId]
+                properties:
+                  success: {type: boolean, const: true}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, industryKey, address, updatedAt, jobCount, currentRecruiter]
+                      properties:
+                        id: {type: string, format: uuid}
+                        name: {type: string}
+                        industryKey: {type: string}
+                        address: {type: string}
+                        updatedAt: {type: string, format: date-time}
+                        jobCount: {type: integer, minimum: 0}
+                        currentRecruiter:
+                          oneOf:
+                            - type: object
+                              required: [id, displayName, email, status]
+                              properties:
+                                id: {type: string, format: uuid}
+                                displayName: {type: string}
+                                email: {type: string, format: email}
+                                status: {$ref: '#/components/schemas/AccountStatus'}
+                            - {type: 'null'}
+                  meta: {$ref: '#/components/schemas/PageMeta'}
+                  requestId: {type: string, format: uuid}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/admin/recruiters:
+    get:
+      tags: [Reports and Admin]
+      operationId: searchAdminRecruiters
+      x-allowed-roles: [ADMIN]
+      description: Lists Recruiter accounts for Company ownership transfer, including locked/disabled status so an Admin can choose only an eligible active Recruiter.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Case-insensitive display name or email search.}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Recruiter directory page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, meta, requestId]
+                properties:
+                  success: {type: boolean, const: true}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, displayName, email, status]
+                      properties:
+                        id: {type: string, format: uuid}
+                        displayName: {type: string}
+                        email: {type: string, format: email}
+                        status: {$ref: '#/components/schemas/AccountStatus'}
+                  meta: {$ref: '#/components/schemas/PageMeta'}
+                  requestId: {type: string, format: uuid}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/admin/jobs/{jobId}/moderation:
+    patch:
+      tags: [Reports and Admin]
+      operationId: setJobModerationStatus
+      x-allowed-roles: [ADMIN]
+      parameters: [{$ref: '#/components/parameters/JobId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, reasonCode, reason]
+              properties:
+                status: {$ref: '#/components/schemas/JobModerationStatus'}
+                reasonCode: {$ref: '#/components/schemas/ModerationReason'}
+                reason: {type: string, minLength: 1}
+      responses:
+        '200': {description: Moderation changed independently of lifecycle and audited.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/admin/users:
+    get:
+      tags: [Reports and Admin]
+      operationId: listAdminUsers
+      x-allowed-roles: [ADMIN]
+      description: Requires CAN_CREATE_ADMIN. Lists Admin display name, email, account status, and whether the explicitly supported CAN_CREATE_ADMIN capability is currently granted.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Case-insensitive display name or email search.}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Admin directory page and current capability state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, meta, requestId]
+                properties:
+                  success: {type: boolean, const: true}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, displayName, email, status, canCreateAdmin]
+                      properties:
+                        id: {type: string, format: uuid}
+                        displayName: {type: string}
+                        email: {type: string, format: email}
+                        status: {$ref: '#/components/schemas/AccountStatus'}
+                        canCreateAdmin: {type: boolean}
+                  meta: {$ref: '#/components/schemas/PageMeta'}
+                  requestId: {type: string, format: uuid}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [Reports and Admin]
+      operationId: createAdminUser
+      x-allowed-roles: [ADMIN]
+      description: Requires CAN_CREATE_ADMIN. Creates identity through Firebase Admin SDK with an unreturned random initial password, persists ADMIN role, and audits the action. The new Admin sets a password through the existing OTP reset flow.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, reason]
+              properties:
+                email: {type: string, format: email}
+                reason: {type: string, minLength: 1}
+      responses:
+        '201': {description: Admin account created; credentials are not returned.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/admin/recruiters/{userId}/account-status:
+    patch:
+      tags: [Reports and Admin]
+      operationId: lockOrUnlockRecruiter
+      x-allowed-roles: [ADMIN]
+      parameters: [{$ref: '#/components/parameters/UserId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, reason]
+              properties:
+                status: {type: string, enum: [ACTIVE, LOCKED], description: Admin lock/unlock Recruiter only. DISABLED semantics remain open and are not exposed by this operation.}
+                reason: {type: string, minLength: 1}
+      responses:
+        '200': {description: Account status changed with required revocation and audit effects.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /v1/admin/permissions:
+    put:
+      tags: [Reports and Admin]
+      operationId: changeAdminPermission
+      x-allowed-roles: [ADMIN]
+      description: Caller must have CAN_CREATE_ADMIN. This endpoint grants/revokes only CAN_CREATE_ADMIN and audits each change. Delegation of CAN_READ_CASE_CHAT remains under BIZ-08 and is not exposed here; unknown capabilities deny by default.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [adminUserId, permission, granted, reason]
+              properties:
+                adminUserId: {type: string, format: uuid}
+                permission: {type: string, const: CAN_CREATE_ADMIN}
+                granted: {type: boolean}
+                reason: {type: string, minLength: 1}
+      responses:
+        '204': {description: Permission updated.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/admin/audit-logs:
+    get:
+      tags: [Reports and Admin]
+      operationId: listAuditLogs
+      x-allowed-roles: [ADMIN]
+      parameters:
+        - {name: actorUserId, in: query, schema: {type: string, format: uuid}}
+        - {name: resourceId, in: query, schema: {type: string, format: uuid}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200': {description: Authorized append-only audit history.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /v1/admin/cases/{caseId}/conversations/{conversationId}:
+    get:
+      tags: [Reports and Admin, Chat]
+      operationId: readCaseConversation
+      x-allowed-roles: [ADMIN]
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}, description: JobReport UUID in v1.}
+        - {$ref: '#/components/parameters/ConversationId'}
+        - {name: reason, in: query, required: true, schema: {type: string, minLength: 1}}
+      responses:
+        '200': {description: JobReport/reason/CAN_READ_CASE_CHAT-gated read-only history; the report must authorize this conversation and access is audited.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /v1/files/{fileId}:
+    get:
+      tags: [Files]
+      operationId: streamPrivateFile
+      x-allowed-roles: [CANDIDATE, RECRUITER, ADMIN]
+      x-admin-required-reason: true
+      description: Authorization depends on FilePurpose and current resource relationship. Admin file reads require a support purpose, reason query parameter and audit; Candidate/Recruiter access follows the file/resource matrix.
+      parameters:
+        - {$ref: '#/components/parameters/FileId'}
+        - {name: reason, in: query, required: false, schema: {type: string, minLength: 1}}
+      responses:
+        '200':
+          description: Authorized private file stream.
+          headers:
+            Cache-Control: {schema: {type: string}, description: Private, no-store.}
+          content:
+            application/pdf: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/png: {schema: {type: string, format: binary}}
+            image/webp: {schema: {type: string, format: binary}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+components:
+  securitySchemes:
+    FirebaseBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: Firebase ID Token
+  parameters:
+    Page: {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+    Limit: {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+    IdempotencyKey: {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 16, maxLength: 128}}
+    CompanyId: {name: companyId, in: path, required: true, schema: {type: string, format: uuid}}
+    JobId: {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    ApplicationId: {name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}
+    InterviewId: {name: interviewId, in: path, required: true, schema: {type: string, format: uuid}}
+    ConversationId: {name: conversationId, in: path, required: true, schema: {type: string, format: uuid}}
+    NotificationId: {name: notificationId, in: path, required: true, schema: {type: string, format: uuid}}
+    ReportId: {name: reportId, in: path, required: true, schema: {type: string, format: uuid}}
+    UserId: {name: userId, in: path, required: true, schema: {type: string, format: uuid}}
+    FileId: {name: fileId, in: path, required: true, schema: {type: string, format: uuid}}
+  responses:
+    BadRequest:
+      description: Invalid request.
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+    Unauthorized:
+      description: Authentication failed.
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+    Forbidden:
+      description: Role, ownership, account status or capability denied.
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+    NotFound:
+      description: Missing or intentionally concealed resource.
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+    Conflict:
+      description: Business transition or concurrency conflict.
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+    RateLimited:
+      description: Request rate exceeded.
+      headers: {Retry-After: {schema: {type: integer}}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+    FileTooLarge:
+      description: Configured upload limit exceeded.
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+    UnsupportedMedia:
+      description: File content is not supported.
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+    Unavailable:
+      description: Dependency unavailable or required configuration missing.
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
+  schemas:
+    SuccessEnvelope:
+      type: object
+      required: [success, data, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {}
+        requestId: {type: string, format: uuid}
+    PageMeta:
+      type: object
+      required: [page, pageSize, total]
+      properties:
+        page: {type: integer, minimum: 1}
+        pageSize: {type: integer, minimum: 1, maximum: 100}
+        total: {type: integer, minimum: 0}
+        nextCursor: {type: [string, 'null']}
+    CatalogValue:
+      type: object
+      required: [key, label]
+      properties:
+        key: {type: string}
+        label: {type: string}
+    ConfiguredCatalogs:
+      type: object
+      required: [jobTypes, workModes, industries, educationLevels, salaryPeriods, interviewModes]
+      properties:
+        jobTypes: {type: array, items: {$ref: '#/components/schemas/CatalogValue'}}
+        workModes: {type: array, items: {$ref: '#/components/schemas/CatalogValue'}}
+        industries: {type: array, items: {$ref: '#/components/schemas/CatalogValue'}}
+        educationLevels: {type: array, items: {$ref: '#/components/schemas/CatalogValue'}}
+        salaryPeriods: {type: array, items: {$ref: '#/components/schemas/CatalogValue'}}
+        interviewModes: {type: array, items: {$ref: '#/components/schemas/CatalogValue'}}
+    CatalogsEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/ConfiguredCatalogs'}}
+    PublicBrowseCatalogs:
+      type: object
+      required: [industries, jobTypes, workModes]
+      properties:
+        industries: {type: array, items: {$ref: '#/components/schemas/CatalogValue'}}
+        jobTypes: {type: array, items: {$ref: '#/components/schemas/CatalogValue'}}
+        workModes: {type: array, items: {$ref: '#/components/schemas/CatalogValue'}}
+    PublicBrowseCatalogsEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/PublicBrowseCatalogs'}}
+    CandidateProfileEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/CandidateProfileView'}}
+    CompanyEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties:
+            data:
+              oneOf:
+                - {$ref: '#/components/schemas/PublicCompanyView'}
+                - {$ref: '#/components/schemas/CompanyView'}
+    JobEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/JobView'}}
+    JobListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/JobView'}}
+        meta: {$ref: '#/components/schemas/PageMeta'}
+        requestId: {type: string, format: uuid}
+    RecommendationListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/JobRecommendationView'}}
+        meta: {$ref: '#/components/schemas/PageMeta'}
+        requestId: {type: string, format: uuid}
+    ApplicationEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/ApplicationView'}}
+    ConversationEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/ConversationView'}}
+    ChatMessageEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/ChatMessageView'}}
+    ApplicationListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/ApplicationView'}}
+        meta: {$ref: '#/components/schemas/PageMeta'}
+        requestId: {type: string, format: uuid}
+    SnapshotEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/SnapshotView'}}
+    InterviewEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/InterviewView'}}
+    InterviewListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/InterviewView'}}
+        meta: {$ref: '#/components/schemas/PageMeta'}
+        requestId: {type: string, format: uuid}
+    EvaluationEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/EvaluationView'}}
+    MyReportEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/MyReportView'}}
+    MyReportListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/MyReportView'}}
+        meta: {$ref: '#/components/schemas/PageMeta'}
+        requestId: {type: string, format: uuid}
+    AdminReportEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/AdminReportView'}}
+    AdminReportListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/AdminReportView'}}
+        meta: {$ref: '#/components/schemas/PageMeta'}
+        requestId: {type: string, format: uuid}
+    NotificationListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/NotificationView'}}
+        meta: {$ref: '#/components/schemas/PageMeta'}
+        requestId: {type: string, format: uuid}
+    NotificationPreferencesEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties:
+            data: {type: array, items: {$ref: '#/components/schemas/NotificationPreference'}}
+    CompanyModerationNoticeListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/CompanyModerationNoticeView'}}
+        meta: {$ref: '#/components/schemas/PageMeta'}
+        requestId: {type: string, format: uuid}
+    ConversationListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/ConversationView'}}
+        meta: {$ref: '#/components/schemas/PageMeta'}
+        requestId: {type: string, format: uuid}
+    ChatMessageListEnvelope:
+      type: object
+      required: [success, data, meta, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/ChatMessageView'}}
+        meta:
+          type: object
+          required: [nextCursor]
+          properties: {nextCursor: {type: [string, 'null']}}
+        requestId: {type: string, format: uuid}
+    InterviewNoteEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/SuccessEnvelope'}
+        - type: object
+          properties: {data: {$ref: '#/components/schemas/InterviewNoteView'}}
+    InterviewNoteListEnvelope:
+      type: object
+      required: [success, data, requestId]
+      properties:
+        success: {type: boolean, const: true}
+        data: {type: array, items: {$ref: '#/components/schemas/InterviewNoteView'}}
+        requestId: {type: string, format: uuid}
+    CandidateProfileView:
+      type: object
+      required: [userId, fullName, email, phone, isComplete, educations, experiences, skills, links]
+      properties:
+        userId: {type: string, format: uuid}
+        fullName: {type: string}
+        email: {type: string, format: email}
+        phone: {type: string}
+        introduction: {type: [string, 'null']}
+        desiredIndustryKey: {type: [string, 'null'], description: Configured catalog key.}
+        desiredEducationKey: {type: [string, 'null'], description: Configured catalog key.}
+        desiredLocation: {type: [string, 'null']}
+        desiredJobTypeKey: {type: [string, 'null']}
+        avatarFileId: {type: [string, 'null'], format: uuid}
+        primaryCv: {oneOf: [{$ref: '#/components/schemas/StoredFileView'}, {type: 'null'}]}
+        isComplete: {type: boolean, description: Derived from contact + at least one Education + one Skill.}
+        educations: {type: array, items: {$ref: '#/components/schemas/EducationInput'}}
+        experiences: {type: array, items: {$ref: '#/components/schemas/ExperienceInput'}}
+        skills: {type: array, items: {$ref: '#/components/schemas/SkillView'}}
+        links: {type: array, items: {$ref: '#/components/schemas/PersonalLinkView'}}
+    JobRecommendationView:
+      allOf:
+        - {$ref: '#/components/schemas/JobView'}
+        - type: object
+          required: [matchReasons]
+          properties:
+            matchReasons: {type: array, items: {type: string}}
+    CompanyView:
+      type: object
+      required: [id, name, industry, description, address, contactEmail, phone]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        industry: {type: string, description: Configured catalog key; values are not frozen.}
+        description: {type: string}
+        address: {type: string}
+        contactEmail: {type: string, format: email}
+        phone: {type: string}
+        website: {type: [string, 'null'], format: uri}
+        taxCode: {type: [string, 'null']}
+        logoFileId: {type: [string, 'null'], format: uuid}
+        coverFileId: {type: [string, 'null'], format: uuid, description: UI handoff field; optional and excluded from publish readiness.}
+    PublicCompanyView:
+      type: object
+      required: [id, name, industry, description, address]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        industry: {type: string, description: Configured catalog key; values are not frozen.}
+        description: {type: string}
+        address: {type: string}
+        website: {type: [string, 'null'], format: uri}
+        logoFileId: {type: [string, 'null'], format: uuid}
+        coverFileId: {type: [string, 'null'], format: uuid}
+    JobView:
+      type: object
+      required: [id, companyId, title, description, requirements, jobTypeKey, workModeKey, location, applicationDeadline, status, moderationStatus, skillIds, skills, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        companyId: {type: string, format: uuid}
+        company: {$ref: '#/components/schemas/PublicCompanyView'}
+        title: {type: string}
+        description: {type: string}
+        requirements: {type: string}
+        benefits: {type: [string, 'null']}
+        educationRequirementKey: {type: [string, 'null'], description: Configured matching catalog key.}
+        jobTypeKey: {type: [string, 'null']}
+        workModeKey: {type: [string, 'null']}
+        location: {type: [string, 'null']}
+        salaryMin: {type: [number, 'null']}
+        salaryMax: {type: [number, 'null']}
+        salaryPeriodKey: {type: [string, 'null']}
+        applicationDeadline: {type: string, format: date-time}
+        status: {$ref: '#/components/schemas/JobStatus'}
+        moderationStatus: {$ref: '#/components/schemas/JobModerationStatus'}
+        skillIds: {type: array, items: {type: string, format: uuid}}
+        skills: {type: array, items: {$ref: '#/components/schemas/SkillView'}}
+        createdAt: {type: string, format: date-time}
+    ApplicationView:
+      type: object
+      required: [id, candidateUserId, jobId, jobTitle, companyName, status, submittedAt]
+      properties:
+        id: {type: string, format: uuid}
+        candidateUserId: {type: string, format: uuid}
+        jobId: {type: string, format: uuid}
+        jobTitle: {type: string, description: Current Job title included to label the Application in lists.}
+        companyName: {type: string, description: Current public Company name included to label the Application in lists.}
+        status: {$ref: '#/components/schemas/ApplicationStatus'}
+        submittedAt: {type: string, format: date-time}
+        reasonCode: {type: [string, 'null']}
+        reasonDetail: {type: [string, 'null']}
+        statusHistory: {type: array, items: {$ref: '#/components/schemas/ApplicationHistoryView'}}
+    ApplicationHistoryView:
+      type: object
+      required: [toStatus, actorType, occurredAt]
+      properties:
+        fromStatus:
+          oneOf:
+            - {$ref: '#/components/schemas/ApplicationStatus'}
+            - {type: 'null'}
+        toStatus: {$ref: '#/components/schemas/ApplicationStatus'}
+        actorType: {$ref: '#/components/schemas/RecordActorType'}
+        actorUserId: {type: [string, 'null'], format: uuid}
+        reasonCode: {type: [string, 'null']}
+        occurredAt: {type: string, format: date-time}
+    SnapshotView:
+      type: object
+      required: [id, applicationId, source, capturedAt, profile, document, contentHash]
+      properties:
+        id: {type: string, format: uuid}
+        applicationId: {type: string, format: uuid}
+        source: {$ref: '#/components/schemas/ApplicationDocumentSource'}
+        capturedAt: {type: string, format: date-time}
+        profile: {type: object, additionalProperties: true, description: Complete Candidate Profile at submission, including its collections; excludes authentication credentials and unrelated account/security settings.}
+        document:
+          type: object
+          required: [id, purpose, mediaType, sizeBytes, createdAt]
+          properties:
+            id: {type: string, format: uuid}
+            purpose: {$ref: '#/components/schemas/FilePurpose'}
+            mediaType: {type: string}
+            sizeBytes: {type: integer, minimum: 0}
+            createdAt: {type: string, format: date-time}
+        contentHash: {type: string, pattern: '^[a-f0-9]{64}$'}
+    InterviewView:
+      type: object
+      required: [id, applicationId, roundNumber, status, scheduledStart, scheduledEnd, proposedStart, proposedEnd, modeKey, locationOrLink, overdue, history]
+      properties:
+        id: {type: string, format: uuid}
+        applicationId: {type: string, format: uuid}
+        roundNumber: {type: integer, minimum: 1}
+        status: {$ref: '#/components/schemas/InterviewStatus'}
+        scheduledStart: {type: string, format: date-time}
+        scheduledEnd: {type: string, format: date-time}
+        proposedStart: {type: [string, 'null'], format: date-time}
+        proposedEnd: {type: [string, 'null'], format: date-time}
+        modeKey: {type: [string, 'null'], description: Configured catalog key; values and mode-specific requirements remain open under BIZ-13.}
+        locationOrLink: {type: [string, 'null']}
+        overdue: {type: boolean, description: True for confirmed schedule after end until Recruiter records outcome.}
+        history: {type: array, items: {$ref: '#/components/schemas/InterviewHistoryView'}}
+    InterviewHistoryView:
+      type: object
+      required: [fromStatus, toStatus, actorType, actorUserId, reasonCode, reasonDetail, occurredAt]
+      properties:
+        fromStatus:
+          oneOf:
+            - {$ref: '#/components/schemas/InterviewStatus'}
+            - {type: 'null'}
+        toStatus: {$ref: '#/components/schemas/InterviewStatus'}
+        actorType: {$ref: '#/components/schemas/RecordActorType'}
+        actorUserId: {type: [string, 'null'], format: uuid}
+        reasonCode: {type: [string, 'null']}
+        reasonDetail: {type: [string, 'null']}
+        occurredAt: {type: string, format: date-time}
+    InterviewNoteView:
+      type: object
+      required: [id, version, text, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        version: {type: integer, minimum: 1}
+        text: {type: string}
+        updatedAt: {type: string, format: date-time}
+    EvaluationView:
+      allOf:
+        - {$ref: '#/components/schemas/EvaluationInput'}
+        - type: object
+          required: [submittedAt]
+          properties:
+            submittedAt: {type: string, format: date-time}
+    MyReportView:
+      type: object
+      required: [id, jobId, reasonCode, description, status, submittedAt]
+      properties:
+        id: {type: string, format: uuid}
+        jobId: {type: string, format: uuid}
+        reasonCode: {$ref: '#/components/schemas/JobReportReason'}
+        description: {type: string}
+        status: {$ref: '#/components/schemas/ReportStatus'}
+        publishedReason: {type: [string, 'null']}
+        submittedAt: {type: string, format: date-time}
+    AdminReportView:
+      allOf:
+        - {$ref: '#/components/schemas/MyReportView'}
+        - type: object
+          required: [reporterUserId, evidence, resolutionActions]
+          properties:
+            reporterUserId: {type: string, format: uuid}
+            evidence: {type: array, items: {$ref: '#/components/schemas/StoredFileView'}}
+            resolutionActions: {type: array, items: {$ref: '#/components/schemas/ModerationAction'}}
+            caseConversationId: {type: [string, 'null'], format: uuid, description: Related Candidate-Job Conversation identifier only; reading messages still requires CAN_READ_CASE_CHAT, a support reason, and an audit record.}
+    NotificationView:
+      type: object
+      required: [id, category, eventKey, title, body, createdAt, isRead]
+      properties:
+        id: {type: string, format: uuid}
+        category: {$ref: '#/components/schemas/NotificationCategory'}
+        eventKey: {type: string}
+        title: {type: string}
+        body: {type: string}
+        resourceType: {type: [string, 'null']}
+        resourceId: {type: [string, 'null'], format: uuid}
+        createdAt: {type: string, format: date-time}
+        isRead: {type: boolean}
+    ConversationView:
+      type: object
+      required: [id, candidateUserId, jobId, createdAt, jobTitle, companyName, candidateName, isReadOnly, unreadCount]
+      properties:
+        id: {type: string, format: uuid}
+        candidateUserId: {type: string, format: uuid}
+        jobId: {type: string, format: uuid}
+        applicationId: {type: [string, 'null'], format: uuid}
+        createdAt: {type: string, format: date-time}
+        jobTitle: {type: string}
+        companyName: {type: string}
+        candidateName: {type: string}
+        isReadOnly: {type: boolean}
+        unreadCount: {type: integer, minimum: 0}
+    ChatMessageView:
+      type: object
+      required: [id, conversationId, senderUserId, text, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        conversationId: {type: string, format: uuid}
+        senderUserId: {type: string, format: uuid}
+        text: {type: string}
+        createdAt: {type: string, format: date-time}
+    StoredFileView:
+      type: object
+      required: [id, purpose, mediaType, sizeBytes, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        purpose: {$ref: '#/components/schemas/FilePurpose'}
+        mediaType: {type: string}
+        sizeBytes: {type: integer, minimum: 0}
+        createdAt: {type: string, format: date-time}
+    SkillView:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+    PersonalLinkView:
+      type: object
+      required: [label, url]
+      properties:
+        label: {type: string}
+        url: {type: string, format: uri}
+    ErrorEnvelope:
+      type: object
+      required: [success, error, requestId]
+      properties:
+        success: {type: boolean, const: false}
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            details: {type: object, additionalProperties: true}
+        requestId: {type: string, format: uuid}
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, enum: [ok]}
+    Me:
+      type: object
+      required: [id, email, displayName, role, status]
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string, format: email}
+        displayName: {type: string, minLength: 1}
+        role: {$ref: '#/components/schemas/UserRole'}
+        status: {$ref: '#/components/schemas/AccountStatus'}
+        permissions: {type: array, items: {$ref: '#/components/schemas/AdminPermissionCode'}}
+    UserRole: {type: string, enum: [CANDIDATE, RECRUITER, ADMIN]}
+    AccountStatus: {type: string, enum: [ACTIVE, LOCKED, DISABLED]}
+    JobStatus: {type: string, enum: [DRAFT, ACTIVE, PAUSED, CLOSED, EXPIRED]}
+    JobModerationStatus: {type: string, enum: [NORMAL, HIDDEN]}
+    ApplicationStatus: {type: string, enum: [SUBMITTED, REVIEWING, INTERVIEW, HIRED, REJECTED, WITHDRAWN]}
+    ApplicationDocumentSource: {type: string, enum: [PRIMARY_CV, ELECTRONIC_PROFILE]}
+    InterviewStatus: {type: string, enum: [PENDING_CONFIRMATION, CONFIRMED, RESCHEDULE_REQUESTED, COMPLETED, NOT_HELD, CANCELLED]}
+    ReportStatus: {type: string, enum: [SUBMITTED, REVIEWING, RESOLVED, DISMISSED]}
+    WithdrawReason: {type: string, enum: [OTHER_OFFER, CHANGE_OF_PLAN, PERSONAL_REASON, OTHER]}
+    RejectReason: {type: string, enum: [REQUIREMENTS_MISMATCH, POSITION_FILLED, OTHER]}
+    InterviewCancelRescheduleReason: {type: string, enum: [SCHEDULE_CONFLICT, PERSONAL_REASON, TECHNICAL_ISSUE, OTHER]}
+    InterviewNotHeldReason: {type: string, enum: [CANDIDATE_UNAVAILABLE, RECRUITER_UNAVAILABLE, OTHER]}
+    JobReportReason: {type: string, enum: [FAKE_JOB, MISLEADING_INFO, INAPPROPRIATE_CONTENT, OTHER]}
+    RecordActorType: {type: string, enum: [USER, SYSTEM]}
+    FilePurpose: {type: string, enum: [CANDIDATE_CV, APPLICATION_SNAPSHOT, REPORT_EVIDENCE, AVATAR, COMPANY_LOGO, COMPANY_COVER]}
+    ModerationReason: {type: string, enum: [MISLEADING, FRAUD, POLICY_VIOLATION, OTHER]}
+    ModerationAction: {type: string, enum: [WARNING, HIDE_JOB, LOCK_RECRUITER]}
+    AdminPermissionCode: {type: string, enum: [CAN_CREATE_ADMIN, CAN_READ_CASE_CHAT]}
+    NotificationCategory: {type: string, enum: [APPLICATION, CHAT, INTERVIEW, REPORT, JOB_ALERT]}
+    PasswordResetRequest:
+      type: object
+      required: [email]
+      properties: {email: {type: string, format: email}}
+    PasswordResetComplete:
+      type: object
+      required: [email, otp, newPassword]
+      properties:
+        email: {type: string, format: email}
+        otp: {type: string, pattern: '^[0-9]{6}$'}
+        newPassword: {type: string, minLength: 8, format: password}
+    CandidateProfilePatch:
+      type: object
+      properties:
+        fullName: {type: string, minLength: 1}
+        phone: {type: string}
+        email: {type: string, format: email}
+        introduction: {type: [string, 'null']}
+        desiredLocation: {type: [string, 'null']}
+        desiredIndustryKey: {type: [string, 'null'], description: Configured catalog key.}
+        desiredEducationKey: {type: [string, 'null'], description: Configured catalog key.}
+        desiredJobTypeKey: {type: [string, 'null'], description: Configurable catalog identifier; no approved closed values.}
+        avatarFileId: {type: [string, 'null'], format: uuid}
+    EducationInput:
+      type: object
+      properties:
+        institution: {type: [string, 'null']}
+        program: {type: [string, 'null']}
+        degree: {type: [string, 'null']}
+        startedAt: {type: [string, 'null'], format: date}
+        endedAt: {type: [string, 'null'], format: date}
+        description: {type: [string, 'null']}
+    ExperienceInput:
+      type: object
+      properties:
+        organization: {type: [string, 'null']}
+        title: {type: [string, 'null']}
+        startedAt: {type: [string, 'null'], format: date}
+        endedAt: {type: [string, 'null'], format: date}
+        description: {type: [string, 'null']}
+    CompanyCreateInput:
+      type: object
+      required: [name, industry, description, address, contactEmail, phone]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        industry: {type: string, description: Configured catalog key; values are not frozen.}
+        description: {type: string, minLength: 1}
+        address: {type: string, minLength: 1, maxLength: 500}
+        contactEmail: {type: string, format: email}
+        phone: {type: string, minLength: 1, maxLength: 40}
+        website: {type: [string, 'null'], format: uri}
+        taxCode: {type: [string, 'null']}
+        logoFileId: {type: [string, 'null'], format: uuid}
+        coverFileId: {type: [string, 'null'], format: uuid, description: Optional UI-handoff presentation field; not a publish guard.}
+    CompanyPatchInput:
+      type: object
+      minProperties: 1
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        industry: {type: string, description: Configured catalog key; values are not frozen.}
+        description: {type: string, minLength: 1}
+        address: {type: string, minLength: 1, maxLength: 500}
+        contactEmail: {type: string, format: email}
+        phone: {type: string, minLength: 1, maxLength: 40}
+        website: {type: [string, 'null'], format: uri}
+        taxCode: {type: [string, 'null']}
+        logoFileId: {type: [string, 'null'], format: uuid}
+        coverFileId: {type: [string, 'null'], format: uuid, description: Optional UI-handoff presentation field; not a publish guard.}
+    JobCreateInput:
+      type: object
+      required: [companyId, applicationDeadline]
+      properties:
+        companyId: {type: string, format: uuid}
+        title: {type: string, maxLength: 200, description: Optional in an incomplete DRAFT; required to publish.}
+        description: {type: string}
+        requirements: {type: string}
+        benefits: {type: [string, 'null'], description: Optional content field; does not affect publish guards.}
+        educationRequirementKey: {type: [string, 'null'], description: Optional matching catalog key; not a publish guard.}
+        jobTypeKey: {type: [string, 'null'], description: Configurable identifier; values remain open and required to publish.}
+        workModeKey: {type: [string, 'null'], description: Configurable identifier; values remain open and required to publish.}
+        location: {type: [string, 'null'], description: Required to publish.}
+        salaryMin: {type: [number, 'null'], minimum: 0}
+        salaryMax: {type: [number, 'null'], minimum: 0}
+        salaryPeriodKey: {type: [string, 'null'], description: Semantics remain open.}
+        applicationDeadline: {type: string, format: date-time}
+        skillIds: {type: array, uniqueItems: true, items: {type: string, format: uuid}}
+    JobPatchInput:
+      type: object
+      minProperties: 1
+      properties:
+        title: {type: string, maxLength: 200}
+        description: {type: string}
+        requirements: {type: string}
+        benefits: {type: [string, 'null'], description: Optional content field; does not affect publish guards.}
+        educationRequirementKey: {type: [string, 'null'], description: Optional matching catalog key; not a publish guard.}
+        jobTypeKey: {type: [string, 'null'], description: Configurable identifier; values remain open.}
+        workModeKey: {type: [string, 'null'], description: Configurable identifier; values remain open.}
+        location: {type: [string, 'null']}
+        salaryMin: {type: [number, 'null'], minimum: 0}
+        salaryMax: {type: [number, 'null'], minimum: 0}
+        salaryPeriodKey: {type: [string, 'null'], description: Semantics remain open.}
+        applicationDeadline: {type: string, format: date-time}
+        skillIds: {type: array, uniqueItems: true, items: {type: string, format: uuid}}
+    InterviewSchedule:
+      type: object
+      required: [scheduledStart, scheduledEnd]
+      properties:
+        scheduledStart: {type: string, format: date-time}
+        scheduledEnd: {type: string, format: date-time}
+        modeKey: {type: [string, 'null'], description: Optional configurable Interview-mode identifier; catalog and mode-specific requirements remain open under BIZ-13.}
+        locationOrLink: {type: [string, 'null'], description: Optional descriptive location/meeting link; validation by Interview mode remains open under BIZ-13.}
+    InterviewScheduleChange:
+      allOf:
+        - {$ref: '#/components/schemas/InterviewSchedule'}
+        - type: object
+          properties:
+            reasonCode: {type: [string, 'null'], maxLength: 100, description: Optional configurable text for a proactive Recruiter change while BIZ-03 taxonomy is open.}
+            reasonDetail: {type: [string, 'null']}
+    EvaluationInput:
+      type: object
+      required: [professionalKnowledgeSkillsScore, communicationSkillsScore, problemSolvingScore, attitudeProfessionalismScore, positionFitScore]
+      properties:
+        professionalKnowledgeSkillsScore: {type: integer, minimum: 1, maximum: 5, description: Kiến thức/Kỹ năng chuyên môn.}
+        communicationSkillsScore: {type: integer, minimum: 1, maximum: 5, description: Kỹ năng giao tiếp.}
+        problemSolvingScore: {type: integer, minimum: 1, maximum: 5}
+        attitudeProfessionalismScore: {type: integer, minimum: 1, maximum: 5, description: Thái độ và tác phong.}
+        positionFitScore: {type: integer, minimum: 1, maximum: 5, description: Mức độ phù hợp với vị trí.}
+        overallMean: {type: number, readOnly: true, description: Derived arithmetic mean.}
+    ReportInput:
+      type: object
+      required: [jobId, reasonCode, description]
+      properties:
+        jobId: {type: string, format: uuid}
+        reasonCode: {$ref: '#/components/schemas/JobReportReason'}
+        description: {type: string, minLength: 1}
+        evidenceFiles:
+          type: array
+          items: {type: string, format: binary}
+          description: Optional private image evidence; count/size/type limits are deployment config while policy remains open.
+    ResolveReportInput:
+      type: object
+      required: [moderationReason, actions, publishedReason]
+      properties:
+        moderationReason: {$ref: '#/components/schemas/ModerationReason'}
+        moderationReasonDetail: {type: string}
+        actions: {type: array, minItems: 1, items: {$ref: '#/components/schemas/ModerationAction'}}
+        publishedReason: {type: string, minLength: 1}
+    NotificationPreference:
+      type: object
+      required: [category, pushEnabled]
+      properties:
+        category: {$ref: '#/components/schemas/NotificationCategory'}
+        pushEnabled: {type: boolean}
+    DeviceTokenInput:
+      type: object
+      required: [token, platform]
+      properties:
+        token: {type: string, minLength: 20, maxLength: 4096}
+        platform: {type: string, enum: [ANDROID]}
+    CompanyModerationNoticeView:
+      type: object
+      required: [action, moderationReason, publishedReason, jobId, jobTitle, publishedAt]
+      properties:
+        action: {$ref: '#/components/schemas/ModerationAction'}
+        moderationReason: {$ref: '#/components/schemas/ModerationReason'}
+        publishedReason: {type: [string, 'null']}
+        jobId: {type: string, format: uuid}
+        jobTitle: {type: string}
+        publishedAt: {type: [string, 'null'], format: date-time}

@@ -1,0 +1,63 @@
+# Local secrets and generated tool output
+.env
+.env.*
+!.env.example
+!.env.*.example
+firebase-debug.log
+.local/
+config/mobile.*.json
+!config/mobile.*.example.json
+config/server.*.env
+**/google-services.json
+**/firebase-admin*.json
+**/*service-account*.json
+**/*.jks
+**/*.keystore
+**/hs_err_pid*.log
+**/*.hprof
+.superpowers/
+.tmp/
+firebase-debug.log
+
+# Node / TypeScript
+backend/node_modules/
+backend/dist/
+backend/coverage/
+backend/.prisma/
+backend/.cache/
+backend/.tmp/
+backend/src/generated/
+backend/prisma/migrations/**/migration_lock.toml.tmp
+
+# Flutter / Dart / Android
+mobile/.dart_tool/
+mobile/.tmp/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/.packages
+mobile/build/
+mobile/android/build/
+mobile/android/.gradle/
+mobile/android/.kotlin/
+mobile/android/local.properties
+mobile/android/key.properties
+mobile/android/app/*.jks
+mobile/android/app/*.keystore
+mobile/.idea/
+mobile/.metadata
+mobile/*.iml
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+
+# Knowns local runtime state
+.knowns/agent-work.json
+.knowns/chats.json
+.knowns/history/
+.knowns/time-entries.json
+.knowns/time.json
+.knowns/workspaces.json

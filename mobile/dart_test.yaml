@@ -1,0 +1,3 @@
+tags:
+  screenshot:
+    skip: "Screenshot generation is excluded from default tests. Run: flutter test --run-skipped -t screenshot test/generate_all_screenshots_test.dart"

@@ -1,0 +1,5 @@
+# Copy to key.properties (ignored); keep the private keystore backed up.
+storeFile=E:/secure/interngo-upload.jks
+storePassword=CHANGE_ME
+keyAlias=interngo
+keyPassword=CHANGE_ME
